@@ -64,7 +64,7 @@ import {
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.4';
 // Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
 const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
 
