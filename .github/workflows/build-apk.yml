@@ -49,9 +49,20 @@ jobs:
           name: ZENTRA-APK
           path: ZENTRA.apk
 
-      - name: Publish GitHub Release (triggers in-app auto-updater)
+      - name: Publish Versioned GitHub Release (triggers in-app auto-updater)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: ZENTRA.apk
           generate_release_notes: true
+          make_latest: true
+
+      - name: Publish Latest Direct-Download APK Release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ZENTRA Latest APK
+          body: Direct APK download built from `main`.
+          files: ZENTRA.apk
+          make_latest: true

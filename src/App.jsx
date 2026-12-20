@@ -64,9 +64,9 @@ import {
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 // Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
-const DEFAULT_UPDATE_SOURCE = 'YOUR_USERNAME/zentra-app';
+const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
 
 const compareSemver = (a = '0.0.0', b = '0.0.0') => {
   const parse = (v) =>
@@ -2019,14 +2019,19 @@ export default function App() {
     if (!plugin?.addListener) return;
 
     let handle;
-    plugin
-      .addListener('localNotificationActionPerformed', () => {
-        openYesterdayCheckIn(getYesterdayISO(data.simulatedDateOffset));
-      })
-      .then((h) => {
-        handle = h;
-      })
-      .catch(() => {});
+    try {
+      Promise.resolve(
+        plugin.addListener('localNotificationActionPerformed', () => {
+          openYesterdayCheckIn(getYesterdayISO(data.simulatedDateOffset));
+        })
+      )
+        .then((h) => {
+          handle = h;
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore if native listener registration fails
+    }
 
     return () => {
       if (handle?.remove) handle.remove();
@@ -2038,8 +2043,12 @@ export default function App() {
   // --------------------------------------------------------------------------
   const checkForUpdates = useCallback(
     async (silent = true) => {
-      const source = (data.updateSource || DEFAULT_UPDATE_SOURCE).trim();
-      if (!source || source === 'YOUR_USERNAME/zentra-app') {
+      const rawSource = (data.updateSource || DEFAULT_UPDATE_SOURCE).trim();
+      const source =
+        !rawSource || rawSource === 'YOUR_USERNAME/zentra-app'
+          ? DEFAULT_UPDATE_SOURCE
+          : rawSource;
+      if (!source) {
         if (!silent) {
           triggerSnackbar('Set your GitHub repo or version.json URL in Settings first.');
         }

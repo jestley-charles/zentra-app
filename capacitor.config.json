@@ -1,5 +1,9 @@
 {
   "appId": "com.zentra.app",
-  "appName": "zentra-app",
-  "webDir": "dist"
+  "appName": "ZENTRA",
+  "webDir": "dist",
+  "backgroundColor": "#060303",
+  "server": {
+    "androidScheme": "https"
+  }
 }
