@@ -64,7 +64,7 @@ import {
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 // Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
 const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
 
@@ -732,7 +732,7 @@ const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
 
   return (
     <div
-      className="absolute inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-start justify-end p-3 pt-16"
+      className="absolute inset-0 z-[95] bg-black/75 backdrop-blur-sm flex items-start justify-end p-3 pt-16"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -1011,7 +1011,7 @@ const FloatingCalcButton = ({ containerRef, isCalcOpen, onOpenCalc }) => {
             : side === 'right'
             ? 'right-0 rounded-l-xl border-r-0 pl-1.5 pr-1'
             : 'left-0 rounded-r-xl border-l-0 pr-1.5 pl-1'
-        } z-50 h-9 bg-[#1E0C09]/95 border border-[#FFD028]/50 flex items-center justify-center text-[#FFD028] shadow-lg touch-none select-none cursor-grab active:cursor-grabbing`}
+        } z-[90] h-9 bg-[#1E0C09]/95 border border-[#FFD028]/50 flex items-center justify-center text-[#FFD028] shadow-lg touch-none select-none cursor-grab active:cursor-grabbing`}
         aria-label="Show calculator icon"
         title="Tap to show or drag to move calculator"
       >
@@ -1035,7 +1035,7 @@ const FloatingCalcButton = ({ containerRef, isCalcOpen, onOpenCalc }) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       style={stylePos}
-      className="absolute z-50 h-12 w-12 rounded-full bg-[#1C0B09]/95 border-2 border-[#FFD028]/70 flex items-center justify-center text-[#FFD028] shadow-[0_8px_24px_rgba(255,90,20,0.4)] touch-none select-none cursor-grab active:cursor-grabbing active:scale-95"
+      className="absolute z-[90] h-12 w-12 rounded-full bg-[#1C0B09]/95 border-2 border-[#FFD028]/70 flex items-center justify-center text-[#FFD028] shadow-[0_8px_24px_rgba(255,90,20,0.4)] touch-none select-none cursor-grab active:cursor-grabbing active:scale-95"
       aria-label="Open built-in calculator"
     >
       <Calculator className="w-5 h-5 stroke-[2.5]" />
@@ -1052,6 +1052,7 @@ const DailyRecapModal = ({
   yesterdayISO,
   dailyAllowance,
   yesterdaySpent,
+  tracked = true,
   chartData,
   loans,
   loanFilterId,
@@ -1060,7 +1061,7 @@ const DailyRecapModal = ({
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState(null);
 
-  const savedYesterday = dailyAllowance - yesterdaySpent;
+  const savedYesterday = tracked ? dailyAllowance - yesterdaySpent : 0;
   const isOver = savedYesterday < 0;
 
   // Filtered loans calculation
@@ -1165,17 +1166,19 @@ const DailyRecapModal = ({
                   isOver ? 'bg-[#FF3B1D]/20 text-[#FF6B5B]' : 'bg-[#34D399]/20 text-[#34D399]'
                 }`}
               >
-                {isOver ? 'Overspent Yesterday' : 'Saved Yesterday'}
+                {!tracked ? 'Not started yet' : isOver ? 'Overspent Yesterday' : 'Saved Yesterday'}
               </span>
               <p
                 className={`text-3xl font-black tabular-nums ${
                   isOver ? 'text-[#FF4D3D]' : 'text-[#34D399]'
                 }`}
               >
-                {isOver ? `-${formatPHP(Math.abs(savedYesterday))}` : `+${formatPHP(savedYesterday)}`}
+                {!tracked ? '—' : isOver ? `-${formatPHP(Math.abs(savedYesterday))}` : `+${formatPHP(savedYesterday)}`}
               </p>
               <p className="text-[11px] text-white/55 tabular-nums">
-                Allowance {formatPHP(dailyAllowance)} − Spent {formatPHP(yesterdaySpent)}
+                {tracked
+                  ? `Allowance ${formatPHP(dailyAllowance)} − Spent ${formatPHP(yesterdaySpent)}`
+                  : 'Tracking begins on your start date'}
               </p>
             </div>
             <TigerMascot3D size={68} health={isOver ? 'over' : 'healthy'} showCoin={!isOver} />
@@ -1460,6 +1463,12 @@ export default function App() {
 
   // Global Calculator State
   const [showCalc, setShowCalc] = useState(false);
+  const [envelopeChoice, setEnvelopeChoice] = useState(null);
+  const [pendingCadence, setPendingCadence] = useState(null);
+  const requestCadenceChange = (id) => {
+    if (id === data.cadence) return;
+    setPendingCadence(id);
+  };
 
   // Wizard Step 1 (Wallet) Inline Form
   const [wizWalletTitle, setWizWalletTitle] = useState('');
@@ -3299,7 +3308,7 @@ export default function App() {
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => setData((prev) => ({ ...prev, cadence: opt.id }))}
+                          onClick={() => requestCadenceChange(opt.id)}
                           className={`py-3 rounded-xl text-xs font-black zentra-tap cursor-pointer ${
                             data.cadence === opt.id
                               ? 'zentra-grad text-[#1A0804]'
@@ -4032,33 +4041,26 @@ export default function App() {
                         <button
                           key={cat.id}
                           type="button"
-                          onClick={() => openAddExpense(cat.id)}
-                          className="zentra-card rounded-2xl p-3 text-left space-y-2 hover:bg-white/[0.07] zentra-tap cursor-pointer"
+                          onClick={() => setEnvelopeChoice(cat)}
+                          className="zentra-card rounded-xl px-2.5 py-2 text-left space-y-1.5 hover:bg-white/[0.07] zentra-tap cursor-pointer"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
                             <div
-                              className="h-8 w-8 rounded-lg flex items-center justify-center shrink-0"
+                              className="h-6 w-6 rounded-md flex items-center justify-center shrink-0"
                               style={{ backgroundColor: `${cat.color}22`, color: cat.color }}
                             >
-                              {renderCatIcon(cat.icon, 'w-4 h-4')}
+                              {renderCatIcon(cat.icon, 'w-3.5 h-3.5')}
                             </div>
-                            <span
-                              className={`text-xs font-black tabular-nums truncate ${
-                                cat.isOver ? 'text-[#FF4D3D]' : 'text-white'
-                              }`}
-                            >
-                              {cat.isOver
-                                ? `Over ${formatPHP(Math.abs(cat.remaining))}`
-                                : formatPHP(cat.remaining)}
-                            </span>
-                          </div>
-                          <div>
                             <p className="text-xs font-bold text-white truncate">{cat.name}</p>
-                            <p className="text-[10px] text-white/45 tabular-nums mt-0.5">
-                              {formatPHP(cat.spent)} / {formatPHP(cat.allowance)}
-                            </p>
                           </div>
-                          <div className="h-1.5 w-full rounded-full bg-black/50 overflow-hidden">
+                          <p
+                            className={`text-[11px] tabular-nums ${
+                              cat.isOver ? 'text-[#FF4D3D] font-bold' : 'text-white/55'
+                            }`}
+                          >
+                            {formatPHP(cat.spent)} / {formatPHP(cat.allowance)}
+                          </p>
+                          <div className="h-1 w-full rounded-full bg-black/50 overflow-hidden">
                             <div
                               className="h-full rounded-full transition-all duration-200"
                               style={{
@@ -4071,16 +4073,6 @@ export default function App() {
                       ))}
                     </div>
                   </section>
-
-                  {/* PRIMARY CTA: LOG EXPENSE */}
-                  <button
-                    type="button"
-                    onClick={() => openAddExpense()}
-                    className="w-full py-3.5 rounded-2xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-sm tracking-wide shadow-[0_10px_24px_rgba(255,90,20,0.35)] flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Plus className="w-5 h-5 stroke-[3]" />
-                    Log Expense
-                  </button>
 
                   {/* RECAP & LOAN FREEDOM ENTRY CARD */}
                   <button
@@ -4144,7 +4136,7 @@ export default function App() {
                     <div className="zentra-card rounded-2xl py-9 px-6 text-center space-y-1">
                       <p className="text-sm font-bold text-white/70">No expenses logged yet</p>
                       <p className="text-xs text-white/40">
-                        Tap any envelope or &ldquo;Log Expense&rdquo; to record spending.
+                        Tap any envelope or the + button to record spending.
                       </p>
                     </div>
                   ) : (
@@ -4256,7 +4248,7 @@ export default function App() {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setData((prev) => ({ ...prev, cadence: opt.id }))}
+                        onClick={() => requestCadenceChange(opt.id)}
                         className={`py-2.5 rounded-xl text-xs font-black zentra-tap cursor-pointer ${
                           data.cadence === opt.id ? 'zentra-grad text-[#1A0804]' : 'text-white/60'
                         }`}
@@ -4842,6 +4834,91 @@ export default function App() {
           onCopy={(valStr) => triggerSnackbar(`Copied ${valStr} to clipboard`)}
         />
 
+        {/* ENVELOPE ACTION CHOICE */}
+        {envelopeChoice && (
+          <div
+            className="absolute inset-0 z-[72] bg-black/80 backdrop-blur-md flex items-center justify-center p-5 animate-fade"
+            onClick={() => setEnvelopeChoice(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[340px] bg-[#170A0A] border border-[#FFD028]/40 rounded-[24px] p-5 space-y-3"
+            >
+              <h3 className="text-base font-black text-white">{envelopeChoice.name}</h3>
+              <p className="text-xs text-white/60">What would you like to do?</p>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = envelopeChoice.id;
+                  setEnvelopeChoice(null);
+                  openAddExpense(id);
+                }}
+                className="w-full py-3 rounded-xl zentra-grad text-[#1A0804] font-black text-sm cursor-pointer"
+              >
+                Add expense
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const c = data.categories.find((x) => x.id === envelopeChoice.id);
+                  setEnvelopeChoice(null);
+                  if (c) openEditCategory(c);
+                }}
+                className="w-full py-3 rounded-xl bg-white/[0.08] text-white font-bold text-sm cursor-pointer"
+              >
+                Edit envelope
+              </button>
+              <button
+                type="button"
+                onClick={() => setEnvelopeChoice(null)}
+                className="w-full py-2 text-xs font-bold text-white/50 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* CADENCE SWITCH CONFIRM */}
+        {pendingCadence && (
+          <div
+            className="absolute inset-0 z-[72] bg-black/80 backdrop-blur-md flex items-center justify-center p-5 animate-fade"
+            onClick={() => setPendingCadence(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[340px] bg-[#170A0A] border border-[#FFD028]/40 rounded-[24px] p-5 space-y-3"
+            >
+              <h3 className="text-base font-black text-white">
+                Switch to {pendingCadence === 'daily' ? 'Daily' : 'Weekly'} mode?
+              </h3>
+              <p className="text-xs text-white/60">
+                Your allowance amounts will be interpreted per {pendingCadence === 'daily' ? 'day' : 'week'}.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingCadence(null)}
+                  className="py-3 rounded-xl bg-white/[0.08] text-white font-bold text-sm cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = pendingCadence;
+                    setPendingCadence(null);
+                    setData((prev) => ({ ...prev, cadence: next }));
+                  }}
+                  className="py-3 rounded-xl zentra-grad text-[#1A0804] font-black text-sm cursor-pointer"
+                >
+                  Switch
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* DAILY RECAP, SAVINGS GRAPH & LOAN ENDURANCE MODAL */}
         <DailyRecapModal
           open={showRecapModal}
@@ -4849,6 +4926,7 @@ export default function App() {
           yesterdayISO={financials.yesterdayISO}
           dailyAllowance={financials.dailyAllowanceEquiv}
           yesterdaySpent={financials.yesterdaySpent}
+          tracked={financials.yesterdayISO >= financials.startISO}
           chartData={financials.chartData}
           loans={financials.activeLoans}
           loanFilterId={loanFilterId}
@@ -5668,12 +5746,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() =>
-                setData((prev) => ({
-                  ...prev,
-                  cadence: prev.cadence === 'daily' ? 'weekly' : 'daily',
-                }))
-              }
+              onClick={() => requestCadenceChange(data.cadence === 'daily' ? 'weekly' : 'daily')}
               className="w-full h-12 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
             >
               <span className="flex items-center gap-3">
