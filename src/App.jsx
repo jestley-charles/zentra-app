@@ -64,13 +64,60 @@ import {
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.4';
+const APP_VERSION = '1.0.5';
 // Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
 const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
+
+// User feedback preferences (vibration / sound effects), persisted separately
+const UI_PREFS_KEY = 'zentra_ui_prefs';
+const uiPrefs = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}');
+    return { haptics: raw.haptics !== false, sfx: raw.sfx !== false };
+  } catch {
+    return { haptics: true, sfx: true };
+  }
+})();
+
+let audioCtx = null;
+const SFX_PRESETS = {
+  tap: [[620, 0.05, 'sine']],
+  nav: [[480, 0.05, 'sine'], [700, 0.06, 'sine']],
+  primary: [[660, 0.06, 'triangle'], [990, 0.09, 'triangle']],
+  close: [[460, 0.05, 'sine'], [330, 0.07, 'sine']],
+  danger: [[220, 0.14, 'sawtooth']],
+  toggle: [[760, 0.05, 'square']],
+};
+const playSfx = (kind = 'tap') => {
+  if (!uiPrefs.sfx) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    let t = audioCtx.currentTime;
+    (SFX_PRESETS[kind] || SFX_PRESETS.tap).forEach(([freq, dur, type]) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+      t += dur * 0.8;
+    });
+  } catch {
+    // Audio unsupported
+  }
+};
 
 // Crisp haptic feedback for all clickable controls (Android Capacitor Haptics + Web Vibration fallback)
 let lastHapticTs = 0;
 const triggerHaptic = () => {
+  if (!uiPrefs.haptics) return;
   const now = Date.now();
   if (now - lastHapticTs < 30) return;
   lastHapticTs = now;
@@ -608,7 +655,7 @@ const TigerMascot3D = ({ size = 64, health = 'healthy', showCoin = false }) => {
 // ============================================================================
 // REUSABLE BOTTOM SHEET MODAL (MD3 STYLE)
 // ============================================================================
-const BottomSheet = ({ open, onClose, title, subtitle, children, footer }) => {
+const BottomSheet = ({ open, onClose, title, subtitle, children, footer, zClass = 'z-50' }) => {
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
@@ -622,7 +669,7 @@ const BottomSheet = ({ open, onClose, title, subtitle, children, footer }) => {
 
   return (
     <div
-      className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center"
+      className={`absolute inset-0 ${zClass} bg-black/75 backdrop-blur-sm flex items-end justify-center`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -751,7 +798,6 @@ const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
           <span className="text-xs font-black uppercase tracking-wider text-[#FFD028] flex items-center gap-1.5">
             <Calculator className="w-4 h-4" />
             Quick Calculator
-            <span className="text-[10px] font-semibold normal-case text-white/40">(drag to move)</span>
           </span>
           <button
             type="button"
@@ -841,7 +887,7 @@ const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
           onClick={() => onUseInExpense(liveResult)}
           className="w-full py-3.5 rounded-xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-sm cursor-pointer"
         >
-          Use {formatPHP(liveResult)} in Expense
+          Use this ({formatPHP(liveResult)})
         </button>
       </div>
     </div>
@@ -1431,6 +1477,17 @@ export default function App() {
       );
       if (clickable && !clickable.hasAttribute('disabled')) {
         triggerHaptic();
+        const label = `${clickable.getAttribute('aria-label') || ''} ${clickable.textContent || ''}`.toLowerCase();
+        const cls = String(clickable.className || '');
+        const isField = /^(input|select|textarea)$/i.test(clickable.tagName);
+        if (!isField) {
+          let kind = 'tap';
+          if (cls.includes('FF3B1D') || /reset|delete/.test(label)) kind = 'danger';
+          else if (cls.includes('zentra-grad')) kind = 'primary';
+          else if (/close|cancel|later|dismiss/.test(label)) kind = 'close';
+          else if (clickable.closest('nav')) kind = 'nav';
+          playSfx(kind);
+        }
       }
     };
     document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
@@ -1543,6 +1600,38 @@ export default function App() {
   // Settings Sheet
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showBackupSheet, setShowBackupSheet] = useState(false);
+  const [uiPrefsState, setUiPrefsState] = useState({ ...uiPrefs });
+  const lastFocusedFieldRef = useRef(null);
+  const updateUiPref = (key, value) => {
+    uiPrefs[key] = value;
+    setUiPrefsState({ ...uiPrefs });
+    try {
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify(uiPrefs));
+    } catch {
+      // ignore
+    }
+    if (value) {
+      if (key === 'haptics') triggerHaptic();
+      if (key === 'sfx') playSfx('toggle');
+    }
+  };
+
+  // Remember the last focused text field so the calculator can paste into it
+  useEffect(() => {
+    const onFocusIn = (e) => {
+      const t = e.target;
+      if (
+        t instanceof HTMLInputElement &&
+        !['date', 'time', 'file', 'checkbox', 'radio', 'button'].includes(t.type) &&
+        !t.closest('[data-calc]')
+      ) {
+        lastFocusedFieldRef.current = t;
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, []);
   const fileInputRef = useRef(null);
 
   // 3-Dot Overflow Action Sheet
@@ -1887,6 +1976,14 @@ export default function App() {
   const handleUseCalcInExpense = (val) => {
     const cleanVal = Math.max(0, Number(val) || 0);
     setShowCalc(false);
+    const field = lastFocusedFieldRef.current;
+    if (field && field.isConnected && !field.disabled && field.offsetParent !== null) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(field, String(cleanVal));
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.focus();
+      return;
+    }
     if (!data.onboardingCompleted) {
       triggerSnackbar(`Copied ${formatPHP(cleanVal)} — finish setup to log expenses`);
       return;
@@ -2231,7 +2328,7 @@ export default function App() {
   // --------------------------------------------------------------------------
   const checkForUpdates = useCallback(
     async (silent = true) => {
-      const rawSource = (data.updateSource || DEFAULT_UPDATE_SOURCE).trim();
+      const rawSource = DEFAULT_UPDATE_SOURCE;
       const source =
         !rawSource || rawSource === 'YOUR_USERNAME/zentra-app'
           ? DEFAULT_UPDATE_SOURCE
@@ -2903,6 +3000,7 @@ export default function App() {
         } catch {
           // Ignore storage quota errors
         }
+        setShowBackupSheet(false);
         setShowSettingsSheet(false);
         triggerSnackbar('Imported backup successfully');
       } catch {
@@ -2931,6 +3029,7 @@ export default function App() {
     setData(getEmptyState());
     setSelectedIds([]);
     setConfirmReset(false);
+    setShowBackupSheet(false);
     setShowSettingsSheet(false);
     setWizardStep(0);
     triggerSnackbar('All data reset to ₱0');
@@ -5572,6 +5671,7 @@ export default function App() {
            ==================================================================== */}
         <BottomSheet
           open={showStartDateSheet}
+          zClass="z-[57]"
           onClose={() => setShowStartDateSheet(false)}
           title="Tracking Start Date"
           footer={
@@ -5623,62 +5723,42 @@ export default function App() {
            ==================================================================== */}
         <BottomSheet
           open={showSettingsSheet}
-          onClose={() => {
-            setShowSettingsSheet(false);
-            setConfirmReset(false);
-          }}
+          onClose={() => setShowSettingsSheet(false)}
           title="Settings"
-          subtitle={`ZENTRA v${APP_VERSION} · Offline-First + OTA Updates`}
         >
           <div className="space-y-3 pb-2">
-            {/* AUTO-UPDATE (OTA APK) CARD */}
-            <div className="rounded-2xl bg-white/[0.045] border border-white/12 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 text-[#38BDF8]" />
-                  <span className="text-xs font-black uppercase tracking-wider text-white">
-                    App Updates (OTA APK)
-                  </span>
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-black text-[#FFD028] tabular-nums">
-                  v{APP_VERSION}
-                </span>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-white/45">
-                  GitHub Repo (user/repo) or version.json URL
-                </label>
-                <input
-                  type="text"
-                  placeholder="username/zentra-app"
-                  value={data.updateSource || ''}
-                  onChange={(e) =>
-                    setData((prev) => ({ ...prev, updateSource: e.target.value }))
-                  }
-                  className="w-full bg-black/50 border border-white/15 focus:border-[#FFD028] rounded-xl px-3 py-2 text-xs font-semibold text-white placeholder:text-white/30 outline-none"
-                />
-              </div>
-
+            {/* FEEDBACK TOGGLES */}
+            {[
+              { key: 'haptics', label: 'Vibration', icon: Zap },
+              { key: 'sfx', label: 'Sound effects', icon: BellRing },
+            ].map(({ key, label, icon: Icon }) => (
               <button
+                key={key}
                 type="button"
-                onClick={() => checkForUpdates(false)}
-                disabled={updateStatus === 'checking'}
-                className="w-full py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs font-black text-white flex items-center justify-center gap-1.5 zentra-tap cursor-pointer disabled:opacity-50"
+                onClick={() => updateUiPref(key, !uiPrefsState[key])}
+                className="w-full h-12 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
-                />
-                {updateStatus === 'checking' ? 'Checking…' : 'Check for updates'}
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4 text-[#FFD028]" />
+                  {label}
+                </span>
+                <span
+                  className={`h-6 w-11 rounded-full p-0.5 transition-colors ${
+                    uiPrefsState[key] ? 'bg-[#FF7A00]' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`block h-5 w-5 rounded-full bg-white transition-transform ${
+                      uiPrefsState[key] ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
               </button>
-            </div>
+            ))}
 
             <button
               type="button"
-              onClick={() => {
-                setShowSettingsSheet(false);
-                setShowSimulateModal(true);
-              }}
+              onClick={() => setShowSimulateModal(true)}
               className="w-full h-12 px-4 rounded-xl bg-[#FF7A00]/15 border border-[#FFD028]/35 hover:bg-[#FF7A00]/25 flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
             >
               <span className="flex items-center gap-3">
@@ -5731,7 +5811,6 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setShowSettingsSheet(false);
                 setStartDateDraft(data.startDate);
                 setShowStartDateSheet(true);
               }}
@@ -5756,6 +5835,57 @@ export default function App() {
               <span className="text-xs font-black uppercase text-[#FFD028]">{data.cadence}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowBackupSheet(true)}
+              className="w-full h-12 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
+            >
+              <span className="flex items-center gap-3">
+                <Download className="w-4 h-4 text-[#34D399]" />
+                Backup &amp; Restore
+              </span>
+              <ChevronRight className="w-4 h-4 text-white/50" />
+            </button>
+
+            {/* APP VERSION */}
+            <div className="rounded-2xl bg-white/[0.045] border border-white/12 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-[#38BDF8]" />
+                  <span className="text-xs font-black uppercase tracking-wider text-white">
+                    App Version
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-black text-[#FFD028] tabular-nums">
+                  v{APP_VERSION}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => checkForUpdates(false)}
+                disabled={updateStatus === 'checking'}
+                className="w-full py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs font-black text-white flex items-center justify-center gap-1.5 zentra-tap cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
+                />
+                {updateStatus === 'checking' ? 'Checking…' : 'Check for updates'}
+              </button>
+            </div>
+          </div>
+        </BottomSheet>
+
+        {/* BACKUP & RESTORE MODAL */}
+        <BottomSheet
+          open={showBackupSheet}
+          onClose={() => {
+            setShowBackupSheet(false);
+            setConfirmReset(false);
+          }}
+          title="Backup & Restore"
+          zClass="z-[56]"
+        >
+          <div className="space-y-3 pb-2">
             <button
               type="button"
               onClick={handleExportJSON}
