@@ -65,4 +65,4 @@ jobs:
           name: ZENTRA Latest APK
           body: Direct APK download built from `main`.
           files: ZENTRA.apk
-          make_latest: true
+          make_latest: false

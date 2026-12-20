@@ -64,9 +64,36 @@ import {
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 // Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
 const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
+
+// Crisp haptic feedback for all clickable controls (Android Capacitor Haptics + Web Vibration fallback)
+let lastHapticTs = 0;
+const triggerHaptic = () => {
+  const now = Date.now();
+  if (now - lastHapticTs < 30) return;
+  lastHapticTs = now;
+  try {
+    const haptics =
+      typeof window !== 'undefined' ? window.Capacitor?.Plugins?.Haptics : null;
+    if (haptics?.impact) {
+      Promise.resolve(haptics.impact({ style: 'LIGHT' })).catch(() => {
+        if (haptics?.vibrate) Promise.resolve(haptics.vibrate({ duration: 15 })).catch(() => {});
+      });
+      return;
+    }
+    if (haptics?.vibrate) {
+      Promise.resolve(haptics.vibrate({ duration: 15 })).catch(() => {});
+      return;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(15);
+    }
+  } catch {
+    // Ignore on unsupported devices
+  }
+};
 
 const compareSemver = (a = '0.0.0', b = '0.0.0') => {
   const parse = (v) =>
@@ -632,14 +659,47 @@ const BottomSheet = ({ open, onClose, title, subtitle, children, footer }) => {
 };
 
 // ============================================================================
-// BUILT-IN FLOATING CALCULATOR OVERLAY
+// BUILT-IN FLOATING CALCULATOR OVERLAY (MOVABLE DRAWER)
 // ============================================================================
 const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
   const [expr, setExpr] = useState('');
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  useEffect(() => {
+    if (open) setOffset({ x: 0, y: 0 });
+  }, [open]);
 
   if (!open) return null;
 
   const liveResult = evaluateExpression(expr);
+
+  const handleHeaderPointerDown = (e) => {
+    if (e.target.closest('button')) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleHeaderPointerMove = (e) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    const clampedX = Math.max(-140, Math.min(140, dragRef.current.origX + dx));
+    const clampedY = Math.max(-20, Math.min(340, dragRef.current.origY + dy));
+    setOffset({ x: clampedX, y: clampedY });
+  };
+
+  const handleHeaderPointerUp = (e) => {
+    if (!dragRef.current.active) return;
+    dragRef.current.active = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
 
   const appendToken = (tok) => {
     setExpr((prev) => {
@@ -672,19 +732,26 @@ const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
 
   return (
     <div
-      className="absolute inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-end justify-center"
+      className="absolute inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-start justify-end p-3 pt-16"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full bg-[#160909] border-t border-[#FFD028]/35 rounded-t-[28px] p-4 space-y-3 shadow-2xl animate-sheet"
+        style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+        className="w-full max-w-[340px] bg-[#160909] border border-[#FFD028]/35 rounded-[24px] p-4 space-y-3 shadow-2xl animate-sheet"
       >
-        <div className="flex items-center justify-between">
+        <div
+          onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerUp}
+          className="flex items-center justify-between touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <span className="text-xs font-black uppercase tracking-wider text-[#FFD028] flex items-center gap-1.5">
             <Calculator className="w-4 h-4" />
             Quick Calculator
+            <span className="text-[10px] font-semibold normal-case text-white/40">(drag to move)</span>
           </span>
           <button
             type="button"
@@ -786,7 +853,7 @@ const CalculatorOverlay = ({ open, onClose, onUseInExpense, onCopy }) => {
 // ============================================================================
 const FloatingCalcButton = ({ containerRef, isCalcOpen, onOpenCalc }) => {
   const [side, setSide] = useState('right'); // 'left' | 'right'
-  const [yPos, setYPos] = useState(560);
+  const [yPos, setYPos] = useState(84);
   const [dragPos, setDragPos] = useState(null); // { x, y } while dragging
   const [isHidden, setIsHidden] = useState(false);
 
@@ -872,24 +939,81 @@ const FloatingCalcButton = ({ containerRef, isCalcOpen, onOpenCalc }) => {
     }
   };
 
-  const handleRevealClick = () => {
-    setIsHidden(false);
-    resetIdleTimer();
+  const handleTabPointerDown = (e) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const currentX = side === 'right' ? rect.width - 28 : 0;
+    const clampedY = Math.min(Math.max(72, yPos), rect.height - 138);
+
+    draggingRef.current = true;
+    movedRef.current = false;
+    startPointerRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      origX: currentX,
+      origY: clampedY,
+    };
+    setDragPos({ x: currentX, y: clampedY });
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleTabPointerMove = (e) => {
+    if (!draggingRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const dx = e.clientX - startPointerRef.current.x;
+    const dy = e.clientY - startPointerRef.current.y;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+      movedRef.current = true;
+    }
+    const nextX = Math.min(Math.max(0, startPointerRef.current.origX + dx), rect.width - 28);
+    const nextY = Math.min(Math.max(68, startPointerRef.current.origY + dy), rect.height - 138);
+    setDragPos({ x: nextX, y: nextY });
+  };
+
+  const handleTabPointerUp = (e) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+
+    const container = containerRef.current;
+    if (container && dragPos) {
+      const rect = container.getBoundingClientRect();
+      const snapSide = dragPos.x + 14 < rect.width / 2 ? 'left' : 'right';
+      setSide(snapSide);
+      setYPos(Math.min(Math.max(72, dragPos.y), rect.height - 138));
+    }
+    setDragPos(null);
+
+    if (!movedRef.current) {
+      setIsHidden(false);
+      resetIdleTimer();
+    }
   };
 
   if (isHidden && !isCalcOpen) {
+    const tabStyle = dragPos
+      ? { left: `${dragPos.x}px`, top: `${dragPos.y + 6}px`, transition: 'none' }
+      : { top: `${yPos + 6}px` };
+
     return (
       <button
         type="button"
-        onClick={handleRevealClick}
-        style={{ top: `${yPos + 6}px` }}
+        onPointerDown={handleTabPointerDown}
+        onPointerMove={handleTabPointerMove}
+        onPointerUp={handleTabPointerUp}
+        style={tabStyle}
         className={`absolute ${
-          side === 'right'
+          dragPos
+            ? 'rounded-xl px-1.5'
+            : side === 'right'
             ? 'right-0 rounded-l-xl border-r-0 pl-1.5 pr-1'
             : 'left-0 rounded-r-xl border-l-0 pr-1.5 pl-1'
-        } z-50 h-9 bg-[#1E0C09]/95 border border-[#FFD028]/50 flex items-center justify-center text-[#FFD028] shadow-lg zentra-tap cursor-pointer`}
+        } z-50 h-9 bg-[#1E0C09]/95 border border-[#FFD028]/50 flex items-center justify-center text-[#FFD028] shadow-lg touch-none select-none cursor-grab active:cursor-grabbing`}
         aria-label="Show calculator icon"
-        title="Show calculator"
+        title="Tap to show or drag to move calculator"
       >
         <ChevronsUp className={`w-4 h-4 ${side === 'right' ? '-rotate-90' : 'rotate-90'}`} />
       </button>
@@ -1288,13 +1412,27 @@ export default function App() {
   const [wizardStep, setWizardStep] = useState(0);
   const [showPostSetupStandby, setShowPostSetupStandby] = useState(false);
 
-  // Simulated Android Phone Home Screen & Next-Day Notification Engine
-  const [isAppClosed, setIsAppClosed] = useState(false);
+  // Next-Day Simulation Modal & Notification Engine
+  const [showSimulateModal, setShowSimulateModal] = useState(false);
   const [simDaysJump, setSimDaysJump] = useState(1);
   const [simDelaySec, setSimDelaySec] = useState(3);
-  const [simCountdown, setSimCountdown] = useState(null);
-  const [headsUpNotif, setHeadsUpNotif] = useState(null);
-  const simIntervalRef = useRef(null);
+  const simTimerRef = useRef(null);
+
+  // Global haptic vibration on all clickable elements in the app
+  useEffect(() => {
+    const onPointerDown = (e) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      const clickable = target.closest(
+        'button, a, input, select, textarea, summary, label, [role="button"], [tabindex], .zentra-tap, .cursor-pointer'
+      );
+      if (clickable && !clickable.hasAttribute('disabled')) {
+        triggerHaptic();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+    return () => document.removeEventListener('pointerdown', onPointerDown, { capture: true });
+  }, []);
 
   // Yesterday Check-in & Recap Modal State
   const [yesterdayCheckInMode, setYesterdayCheckInMode] = useState(false);
@@ -1936,9 +2074,8 @@ export default function App() {
   // --------------------------------------------------------------------------
   const openYesterdayCheckIn = useCallback(
     (targetYesterdayISO) => {
-      setHeadsUpNotif(null);
-      setIsAppClosed(false);
       setShowPostSetupStandby(false);
+      setShowSimulateModal(false);
       setActiveTab('home');
       setEditingExpenseId(null);
       setExpCategoryId(data.categories[0]?.id || 'transport');
@@ -1954,56 +2091,96 @@ export default function App() {
     [data.categories, data.wallets, data.simulatedDateOffset]
   );
 
-  const startNextDaySimulation = (daysToJump = simDaysJump, delaySec = simDelaySec) => {
-    if (simIntervalRef.current) clearInterval(simIntervalRef.current);
+  const startNextDaySimulation = async (daysToJump = simDaysJump, delaySec = simDelaySec) => {
+    if (simTimerRef.current) clearTimeout(simTimerRef.current);
     const nextOffset = (data.simulatedDateOffset || 0) + Math.max(1, Number(daysToJump) || 1);
     const nextTodayISO = getTodayISO(nextOffset);
     const nextYesterdayISO = getYesterdayISO(nextOffset);
+    const totalDelaySec = Math.max(1, Math.min(60, Number(delaySec) || 3));
 
     setShowSettingsSheet(false);
+    setShowSimulateModal(false);
     setShowPostSetupStandby(false);
-    setHeadsUpNotif(null);
-    setIsAppClosed(true);
 
-    // Advance simulated date
-    setData((prev) => ({
-      ...prev,
+    // Advance and immediately persist simulated date so it survives app close/background
+    const nextState = {
+      ...data,
       simulatedDateOffset: nextOffset,
       activeWeekMonday: getMondayOfISO(nextTodayISO),
-    }));
+    };
+    setData(nextState);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+    } catch {
+      // Ignore storage quota errors
+    }
 
-    const totalDelay = Math.max(1, Math.min(10, Number(delaySec) || 3));
-    setSimCountdown(totalDelay);
+    const timeLabel = formatTime12h(data.morningNotifTime || '08:00');
+    const title = `ZENTRA • ${timeLabel}`;
+    const body = `Good morning! How much did you spend yesterday (${formatWeekdayShortDate(
+      nextYesterdayISO
+    )})? Tap to log your expenses.`;
 
-    let remaining = totalDelay;
-    simIntervalRef.current = setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
-        clearInterval(simIntervalRef.current);
-        setSimCountdown(null);
+    const capPlugins = typeof window !== 'undefined' ? window.Capacitor?.Plugins : null;
 
-        const timeLabel = formatTime12h(data.morningNotifTime || '08:00');
-        const title = `ZENTRA • ${timeLabel}`;
-        const body = `Good morning! How much did you spend yesterday (${formatWeekdayShortDate(
-          nextYesterdayISO
-        )})? Tap to log your expenses.`;
-
-        setHeadsUpNotif({
-          title,
-          body,
-          yesterdayISO: nextYesterdayISO,
+    if (capPlugins?.LocalNotifications) {
+      try {
+        await capPlugins.LocalNotifications.requestPermissions();
+        await capPlugins.LocalNotifications.cancel({ notifications: [{ id: 9002 }] }).catch(
+          () => {}
+        );
+        await capPlugins.LocalNotifications.schedule({
+          notifications: [
+            {
+              id: 9002,
+              title,
+              body,
+              schedule: {
+                at: new Date(Date.now() + totalDelaySec * 1000),
+                allowWhileIdle: true,
+              },
+              extra: {
+                action: 'yesterday-checkin',
+                yesterdayISO: nextYesterdayISO,
+              },
+            },
+          ],
         });
-
-        fireMorningOSNotification(title, body, () => openYesterdayCheckIn(nextYesterdayISO));
-      } else {
-        setSimCountdown(remaining);
+      } catch {
+        // Continue to minimize app even if permission was denied
       }
-    }, 1000);
+
+      // Actually close / minimize the Android app so the real OS notification arrives in background
+      try {
+        if (capPlugins?.App?.minimizeApp) {
+          await capPlugins.App.minimizeApp();
+          return;
+        }
+        if (capPlugins?.App?.exitApp) {
+          await capPlugins.App.exitApp();
+          return;
+        }
+      } catch {
+        // Fall through to snackbar if minimize fails
+      }
+      triggerSnackbar(`Notification scheduled in ${totalDelaySec}s`);
+      return;
+    }
+
+    // Web preview fallback: schedule browser notification after delay
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+    triggerSnackbar(`Simulation scheduled — notification in ${totalDelaySec}s`);
+    simTimerRef.current = setTimeout(() => {
+      fireMorningOSNotification(title, body, () => openYesterdayCheckIn(nextYesterdayISO));
+      triggerSnackbar(body);
+    }, totalDelaySec * 1000);
   };
 
   useEffect(() => {
     return () => {
-      if (simIntervalRef.current) clearInterval(simIntervalRef.current);
+      if (simTimerRef.current) clearTimeout(simTimerRef.current);
     };
   }, []);
 
@@ -2021,8 +2198,10 @@ export default function App() {
     let handle;
     try {
       Promise.resolve(
-        plugin.addListener('localNotificationActionPerformed', () => {
-          openYesterdayCheckIn(getYesterdayISO(data.simulatedDateOffset));
+        plugin.addListener('localNotificationActionPerformed', (event) => {
+          const targetISO =
+            event?.notification?.extra?.yesterdayISO || getYesterdayISO(data.simulatedDateOffset);
+          openYesterdayCheckIn(targetISO);
         })
       )
         .then((h) => {
@@ -2627,45 +2806,116 @@ export default function App() {
     triggerSnackbar(`Start date set to ${formatShortDate(cleanISO)}`);
   };
 
-  const handleExportJSON = () => {
+  const handleExportJSON = async () => {
+    const fileName = `zentra-backup-${getTodayISO(data.simulatedDateOffset)}.json`;
+    const jsonStr = JSON.stringify(data, null, 2);
+
     try {
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const capPlugins = typeof window !== 'undefined' ? window.Capacitor?.Plugins : null;
+
+      // Native Android Capacitor export: write file & open native Android Share/Save sheet
+      if (capPlugins?.Filesystem) {
+        const cacheFile = await capPlugins.Filesystem.writeFile({
+          path: fileName,
+          data: jsonStr,
+          directory: 'CACHE',
+          encoding: 'utf8',
+        });
+
+        // Also attempt saving directly into Documents folder as a persistent copy
+        capPlugins.Filesystem.writeFile({
+          path: fileName,
+          data: jsonStr,
+          directory: 'DOCUMENTS',
+          encoding: 'utf8',
+        }).catch(() => {});
+
+        if (capPlugins?.Share?.share && cacheFile?.uri) {
+          try {
+            await capPlugins.Share.share({
+              title: 'ZENTRA JSON Backup',
+              text: `ZENTRA backup (${fileName})`,
+              url: cacheFile.uri,
+              dialogTitle: 'Save or Share ZENTRA Backup',
+            });
+            triggerSnackbar(`Exported ${fileName}`);
+            return;
+          } catch (shareErr) {
+            // If user dismissed share sheet, still confirm file was saved
+            if (String(shareErr?.message || '').toLowerCase().includes('cancel')) {
+              triggerSnackbar(`Saved to Documents/${fileName}`);
+              return;
+            }
+          }
+        }
+
+        triggerSnackbar(`Saved backup: Documents/${fileName}`);
+        return;
+      }
+
+      // Standard web browser download
+      const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `zentra-backup-${getTodayISO(data.simulatedDateOffset)}.json`;
+      a.download = fileName;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
-      triggerSnackbar('Exported JSON backup');
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerSnackbar(`Exported ${fileName}`);
     } catch {
       triggerSnackbar('Failed to export backup');
     }
   };
 
-  const handleImportJSON = (e) => {
+  const handleImportJSON = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
+
+    const processText = (rawText) => {
       try {
-        const parsed = JSON.parse(ev.target.result);
-        if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
-        setData({
+        const cleaned = String(rawText || '').replace(/^\uFEFF/, '').trim();
+        const parsed = JSON.parse(cleaned);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Invalid JSON');
+        }
+        const nextData = {
           ...getEmptyState(),
           ...parsed,
           categories:
             Array.isArray(parsed.categories) && parsed.categories.length > 0
               ? parsed.categories
               : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
-        });
+        };
+        setData(nextData);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
+        } catch {
+          // Ignore storage quota errors
+        }
         setShowSettingsSheet(false);
         triggerSnackbar('Imported backup successfully');
       } catch {
-        triggerSnackbar('Invalid backup file');
+        triggerSnackbar('Invalid backup file — select a ZENTRA .json backup');
       }
     };
-    reader.readAsText(file);
-    e.target.value = '';
+
+    try {
+      if (typeof file.text === 'function') {
+        const text = await file.text();
+        processText(text);
+      } else {
+        const reader = new FileReader();
+        reader.onload = (ev) => processText(ev.target?.result);
+        reader.onerror = () => triggerSnackbar('Could not read selected file');
+        reader.readAsText(file);
+      }
+    } catch {
+      triggerSnackbar('Could not read selected file');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleResetAllData = () => {
@@ -2763,95 +3013,6 @@ export default function App() {
         ref={phoneFrameRef}
         className="relative w-full sm:max-w-[430px] h-[100dvh] sm:h-[852px] sm:rounded-[38px] overflow-hidden zentra-canvas sm:border sm:border-orange-200/15 sm:shadow-[0_0_60px_rgba(215,36,20,0.22)] flex flex-col"
       >
-        {/* ====================================================================
-            SIMULATED ANDROID PHONE HOME SCREEN (WHEN APP IS CLOSED)
-           ==================================================================== */}
-        {isAppClosed && (
-          <div className="absolute inset-0 z-[70] bg-gradient-to-b from-[#090B14] via-[#130C18] to-[#08060A] flex flex-col justify-between p-5 animate-fade">
-            {/* Android Status Bar */}
-            <div className="flex items-center justify-between text-[11px] font-bold text-white/80">
-              <span>{formatTime12h(data.morningNotifTime || '08:00')}</span>
-              <div className="flex items-center gap-1.5">
-                <Signal className="w-3.5 h-3.5" />
-                <Wifi className="w-3.5 h-3.5" />
-                <Battery className="w-4 h-4" />
-              </div>
-            </div>
-
-            {/* Heads-Up Push Notification Banner */}
-            {headsUpNotif && (
-              <button
-                type="button"
-                onClick={() => openYesterdayCheckIn(headsUpNotif.yesterdayISO)}
-                className="w-full text-left rounded-2xl bg-[#1F1210]/95 border border-[#FFD028]/50 p-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.65)] flex items-start gap-3 animate-fade zentra-tap cursor-pointer"
-              >
-                <div className="h-10 w-10 rounded-xl bg-[#2A100A] border border-[#FFD028]/40 flex items-center justify-center shrink-0">
-                  <TigerMascot3D size={34} health="healthy" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-black text-[#FFD028]">
-                      {headsUpNotif.title}
-                    </span>
-                    <span className="text-[10px] text-white/45">now</span>
-                  </div>
-                  <p className="text-xs font-semibold text-white/90 mt-0.5 leading-snug">
-                    {headsUpNotif.body}
-                  </p>
-                </div>
-              </button>
-            )}
-
-            {/* Lock/Home Clock & Date */}
-            <div className="text-center space-y-1 my-auto">
-              <p className="text-5xl font-black tracking-tight text-white tabular-nums">
-                {formatTime12h(data.morningNotifTime || '08:00').replace(/ (AM|PM)/, '')}
-              </p>
-              <p className="text-sm font-bold text-white/70">
-                {formatWeekdayShortDate(financials.todayISO)}
-              </p>
-
-              {simCountdown !== null && (
-                <div className="inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-full bg-[#FFD028]/15 border border-[#FFD028]/35 text-xs font-black text-[#FFD028]">
-                  <BellRing className="w-3.5 h-3.5 animate-pulse" />
-                  Next morning notification in {simCountdown}s…
-                </div>
-              )}
-            </div>
-
-            {/* Simulated Android App Dock */}
-            <div className="space-y-4 pb-3">
-              <div className="grid grid-cols-4 gap-3 px-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAppClosed(false)}
-                  className="flex flex-col items-center gap-1.5 zentra-tap cursor-pointer"
-                >
-                  <div className="h-14 w-14 rounded-2xl bg-[#220C08] border-2 border-[#FFD028]/60 flex items-center justify-center shadow-[0_8px_20px_rgba(255,90,20,0.4)]">
-                    <TigerMascot3D size={46} health="healthy" />
-                  </div>
-                  <span className="text-[11px] font-bold text-white">ZENTRA</span>
-                </button>
-                {[
-                  { label: 'Messages', icon: Bell, color: 'bg-sky-500/20 text-sky-300' },
-                  { label: 'Calendar', icon: Calendar, color: 'bg-emerald-500/20 text-emerald-300' },
-                  { label: 'Clock', icon: Clock, color: 'bg-purple-500/20 text-purple-300' },
-                ].map(({ label, icon: Icon, color }) => (
-                  <div key={label} className="flex flex-col items-center gap-1.5 opacity-60">
-                    <div className={`h-14 w-14 rounded-2xl flex items-center justify-center ${color}`}>
-                      <Icon className="w-6 h-6" />
-                    </div>
-                    <span className="text-[11px] font-semibold text-white/75">{label}</span>
-                  </div>
-                ))}
-              </div>
-              <p className="text-center text-[10px] text-white/40">
-                Tap the notification or ZENTRA icon to reopen
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* ====================================================================
             POST-SETUP STANDBY MESSAGE SCREEN
            ==================================================================== */}
@@ -4667,13 +4828,11 @@ export default function App() {
         {/* ====================================================================
             IPHONE ASSISTIVETOUCH-STYLE FLOATING CALCULATOR ICON
            ==================================================================== */}
-        {!isAppClosed && (
-          <FloatingCalcButton
-            containerRef={phoneFrameRef}
-            isCalcOpen={showCalc}
-            onOpenCalc={() => setShowCalc(true)}
-          />
-        )}
+        <FloatingCalcButton
+          containerRef={phoneFrameRef}
+          isCalcOpen={showCalc}
+          onOpenCalc={() => setShowCalc(true)}
+        />
 
         {/* GLOBAL FLOATING CALCULATOR OVERLAY (z-[60]) */}
         <CalculatorOverlay
@@ -5423,124 +5582,66 @@ export default function App() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => checkForUpdates(false)}
-                  disabled={updateStatus === 'checking'}
-                  className="py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs font-black text-white flex items-center justify-center gap-1.5 zentra-tap cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
-                  />
-                  {updateStatus === 'checking' ? 'Checking…' : 'Check Now'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSettingsSheet(false);
-                    setUpdateInfo({
-                      version: '1.1.0',
-                      notes:
-                        '• Faster startup & smoother animations\n• Improved morning check-in reliability\n• New loan payoff insights',
-                      apkUrl: 'https://github.com/YOUR_USERNAME/zentra-app/releases/latest',
-                      isSimulated: true,
-                    });
-                    setUpdateStatus('available');
-                    setUpdateProgress(0);
-                  }}
-                  className="py-2.5 rounded-xl bg-[#FFD028]/15 border border-[#FFD028]/35 text-xs font-black text-[#FFD028] zentra-tap cursor-pointer"
-                >
-                  Test Update UI
-                </button>
-              </div>
-            </div>
-
-            {/* SIMULATE NEXT DAYS CARD */}
-            <div className="rounded-2xl bg-[#FF7A00]/10 border border-[#FFD028]/35 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Play className="w-4 h-4 text-[#FFD028]" />
-                  <span className="text-xs font-black uppercase tracking-wider text-white">
-                    Simulate Next Days
-                  </span>
-                </div>
-                <span className="text-[10px] font-bold text-[#FFD028]">
-                  Today: {formatShortDate(financials.todayISO)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                {[1, 2, 3, 7].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => setSimDaysJump(d)}
-                    className={`py-2 rounded-xl text-xs font-black zentra-tap cursor-pointer ${
-                      simDaysJump === d
-                        ? 'zentra-grad text-[#1A0804]'
-                        : 'bg-black/40 border border-white/10 text-white/75'
-                    }`}
-                  >
-                    +{d}d
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-white/60">Delay</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min="1"
-                      max="10"
-                      value={simDelaySec}
-                      onChange={(e) => setSimDelaySec(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
-                      className="w-10 bg-transparent text-right text-xs font-black text-[#FFD028] outline-none tabular-nums"
-                    />
-                    <span className="text-[11px] text-white/50">sec</span>
-                  </div>
-                </div>
-                <div className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-white/60">Alert</span>
-                  <input
-                    type="time"
-                    value={data.morningNotifTime || '08:00'}
-                    onChange={(e) =>
-                      setData((prev) => ({
-                        ...prev,
-                        morningNotifTime: e.target.value || '08:00',
-                      }))
-                    }
-                    className="bg-transparent text-xs font-black text-[#FFD028] outline-none [color-scheme:dark]"
-                  />
-                </div>
-              </div>
-
               <button
                 type="button"
-                onClick={() => startNextDaySimulation(simDaysJump, simDelaySec)}
-                className="w-full py-3 rounded-xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                onClick={() => checkForUpdates(false)}
+                disabled={updateStatus === 'checking'}
+                className="w-full py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs font-black text-white flex items-center justify-center gap-1.5 zentra-tap cursor-pointer disabled:opacity-50"
               >
-                <Power className="w-4 h-4 stroke-[2.5]" />
-                Start Simulation (Close App)
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
+                />
+                {updateStatus === 'checking' ? 'Checking…' : 'Check for updates'}
               </button>
             </div>
 
             <button
               type="button"
               onClick={() => {
+                setShowSettingsSheet(false);
+                setShowSimulateModal(true);
+              }}
+              className="w-full h-12 px-4 rounded-xl bg-[#FF7A00]/15 border border-[#FFD028]/35 hover:bg-[#FF7A00]/25 flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
+            >
+              <span className="flex items-center gap-3">
+                <Play className="w-4 h-4 text-[#FFD028]" />
+                Simulate
+              </span>
+              <span className="text-xs font-bold text-[#FFD028]">
+                {formatShortDate(financials.todayISO)}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const capNotif =
+                  typeof window !== 'undefined'
+                    ? window.Capacitor?.Plugins?.LocalNotifications
+                    : null;
+                if (capNotif?.requestPermissions) {
+                  try {
+                    const perm = await capNotif.requestPermissions();
+                    triggerSnackbar(
+                      perm?.display === 'granted'
+                        ? 'Android notifications enabled!'
+                        : 'Please allow notifications in Android Settings'
+                    );
+                    return;
+                  } catch {
+                    // Fall back to web check
+                  }
+                }
                 if (typeof window !== 'undefined' && 'Notification' in window) {
                   Notification.requestPermission().then((perm) => {
                     triggerSnackbar(
                       perm === 'granted'
                         ? 'OS Notifications enabled!'
-                        : 'Using in-app heads-up notifications'
+                        : 'Notifications blocked by browser'
                     );
                   });
                 } else {
-                  triggerSnackbar('In-app heads-up notifications active');
+                  triggerSnackbar('Notifications not supported on this device');
                 }
               }}
               className="w-full h-12 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] flex items-center gap-3 text-sm font-bold text-white zentra-tap cursor-pointer"
@@ -5602,7 +5703,7 @@ export default function App() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="application/json"
+              accept=".json,application/json,text/plain,*/*"
               onChange={handleImportJSON}
               className="hidden"
             />
@@ -5642,6 +5743,114 @@ export default function App() {
             )}
           </div>
         </BottomSheet>
+
+        {/* ====================================================================
+            SIMULATE NEXT DAYS POPUP MODAL
+           ==================================================================== */}
+        {showSimulateModal && (
+          <div
+            className="absolute inset-0 z-[72] bg-black/80 backdrop-blur-md flex items-center justify-center p-5 animate-fade"
+            onClick={() => setShowSimulateModal(false)}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[360px] bg-[#170A0A] border border-[#FFD028]/40 rounded-[28px] p-5 space-y-4 shadow-[0_20px_60px_rgba(0,0,0,0.75)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-10 w-10 rounded-xl bg-[#FF7A00]/20 border border-[#FFD028]/35 flex items-center justify-center text-[#FFD028]">
+                    <Play className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-white">Simulate Next Days</h3>
+                    <p className="text-[11px] font-bold text-[#FFD028]">
+                      Today: {formatShortDate(financials.todayISO)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSimulateModal(false)}
+                  className="h-9 w-9 rounded-full bg-white/[0.06] flex items-center justify-center text-white/70 zentra-tap cursor-pointer"
+                  aria-label="Close simulation modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-white/65 leading-relaxed">
+                Closes ZENTRA and sends a real Android morning notification after the delay. Tap
+                the notification to jump into yesterday&apos;s expense check-in.
+              </p>
+
+              <div className="space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-white/45">
+                  Advance Date By
+                </span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[1, 2, 3, 7].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setSimDaysJump(d)}
+                      className={`py-2.5 rounded-xl text-xs font-black zentra-tap cursor-pointer ${
+                        simDaysJump === d
+                          ? 'zentra-grad text-[#1A0804]'
+                          : 'bg-black/45 border border-white/10 text-white/75'
+                      }`}
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-black/45 border border-white/10 rounded-xl px-3 py-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-white/60">Delay</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min="1"
+                      max="60"
+                      value={simDelaySec}
+                      onChange={(e) =>
+                        setSimDelaySec(Math.max(1, Math.min(60, Number(e.target.value) || 3)))
+                      }
+                      className="w-10 bg-transparent text-right text-xs font-black text-[#FFD028] outline-none tabular-nums"
+                    />
+                    <span className="text-[11px] text-white/50">sec</span>
+                  </div>
+                </div>
+                <div className="bg-black/45 border border-white/10 rounded-xl px-3 py-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-white/60">Alert</span>
+                  <input
+                    type="time"
+                    value={data.morningNotifTime || '08:00'}
+                    onChange={(e) =>
+                      setData((prev) => ({
+                        ...prev,
+                        morningNotifTime: e.target.value || '08:00',
+                      }))
+                    }
+                    className="bg-transparent text-xs font-black text-[#FFD028] outline-none [color-scheme:dark]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => startNextDaySimulation(simDaysJump, simDelaySec)}
+                className="w-full py-3.5 rounded-xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Power className="w-4 h-4 stroke-[2.5]" />
+                Start Simulation (Close App)
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* ====================================================================
             OTA APK UPDATE AVAILABLE MODAL (CHECKS ON APP OPEN)
