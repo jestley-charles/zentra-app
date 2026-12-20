@@ -1,0 +1,57 @@
+name: Build & Release ZENTRA APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 21 (required for Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies & build web bundle
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Compile Debug APK (Ready to Sideload)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../ZENTRA.apk
+
+      - name: Upload ZENTRA.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZENTRA-APK
+          path: ZENTRA.apk
+
+      - name: Publish GitHub Release (triggers in-app auto-updater)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ZENTRA.apk
+          generate_release_notes: true
