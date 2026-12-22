@@ -2,11 +2,6 @@
 
 Personal finance, allowance, bills, and savings tracker built with React, Vite, Tailwind CSS, and Capacitor for Android.
 
-## Direct Android APK Download
-
-- **Latest APK (direct download):** https://github.com/jestley-charles/zentra-app/releases/latest/download/ZENTRA.apk
-- **All Releases:** https://github.com/jestley-charles/zentra-app/releases
-
 ## Local Development
 
 ```bash
@@ -20,3 +15,16 @@ npm run dev
 npm run build
 npx cap sync android
 ```
+
+## Release build
+
+The "Build Android release" workflow builds an `.aab` for Google Play and an `.apk` for testing on a phone. Download both from the workflow run's artifacts.
+
+Signing uses two repository secrets. Without them, the build is unsigned.
+
+| Secret | Value |
+| --- | --- |
+| `ZENTRA_KEYSTORE_BASE64` | The upload keystore, base64-encoded |
+| `ZENTRA_KEYSTORE_PASSWORD` | The keystore password |
+
+Raise `versionCode` in `android/app/build.gradle` before every Play upload.
