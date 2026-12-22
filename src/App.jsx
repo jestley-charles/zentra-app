@@ -47,7 +47,6 @@ import {
   Layers,
   Bell,
   BellRing,
-  Play,
   Power,
   TrendingUp,
   Award,
@@ -56,17 +55,13 @@ import {
   Battery,
   Signal,
   ChevronsUp,
-  RefreshCw,
-  ExternalLink,
 } from 'lucide-react';
 
 // ============================================================================
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
 // ============================================================================
 const STORAGE_KEY = 'zentra_prod_v6';
-const APP_VERSION = '1.0.5';
-// Set this to your GitHub repo ("username/zentra-app") or a direct version.json URL
-const DEFAULT_UPDATE_SOURCE = 'jestley-charles/zentra-app';
+const APP_VERSION = '1.1.0';
 
 // User feedback preferences (vibration / sound effects), persisted separately
 const UI_PREFS_KEY = 'zentra_ui_prefs';
@@ -140,21 +135,6 @@ const triggerHaptic = () => {
   } catch {
     // Ignore on unsupported devices
   }
-};
-
-const compareSemver = (a = '0.0.0', b = '0.0.0') => {
-  const parse = (v) =>
-    String(v)
-      .replace(/^v/i, '')
-      .split('.')
-      .map((n) => parseInt(n, 10) || 0);
-  const pa = parse(a);
-  const pb = parse(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
-    if (diff !== 0) return diff > 0 ? 1 : -1;
-  }
-  return 0;
 };
 
 const ICON_MAP = {
@@ -242,36 +222,6 @@ const formatTime12h = (hhmm = '08:00') => {
   return `${h12}:${m} ${ampm}`;
 };
 
-// Capacitor LocalNotifications + Web Notification API bridge
-const fireMorningOSNotification = (title, body, onClickCallback) => {
-  try {
-    // Capacitor Native LocalNotifications bridge (ready for APK export)
-    if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.LocalNotifications) {
-      window.Capacitor.Plugins.LocalNotifications.schedule({
-        notifications: [
-          {
-            id: Math.floor(Date.now() % 100000),
-            title,
-            body,
-            schedule: { at: new Date(Date.now() + 200) },
-          },
-        ],
-      }).catch(() => {});
-    }
-    // Browser Web Notification API
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      const notif = new Notification(title, { body });
-      notif.onclick = () => {
-        window.focus();
-        if (onClickCallback) onClickCallback();
-        notif.close();
-      };
-    }
-  } catch {
-    // Gracefully fall back to in-app heads-up banner
-  }
-};
-
 // Schedules the real repeating daily morning notification on Android (Capacitor APK)
 const scheduleDailyCapacitorNotification = async (hhmm = '08:00') => {
   try {
@@ -299,6 +249,8 @@ const scheduleDailyCapacitorNotification = async (hhmm = '08:00') => {
             repeats: true,
             allowWhileIdle: true,
           },
+          // A morning reminder does not need the exact-alarm permission
+          isExactNotification: false,
           extra: { action: 'yesterday-checkin' },
         },
       ],
@@ -376,14 +328,32 @@ const getEmptyState = () => {
     startDate: today,
     activeWeekMonday: getMondayOfISO(today),
     morningNotifTime: '08:00',
-    simulatedDateOffset: 0,
-    updateSource: DEFAULT_UPDATE_SOURCE,
     wallets: [],
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
     expenses: [],
     bills: [],
     savingsBuckets: [],
   };
+};
+
+// Builds app state from saved or imported data. Versions up to 1.0.5 could store a
+// test-only date offset, which also moved the active week ahead of the real one.
+const hydrateState = (parsed) => {
+  const { simulatedDateOffset, ...saved } = parsed;
+  delete saved.updateSource;
+  const next = {
+    ...getEmptyState(),
+    ...saved,
+    categories:
+      Array.isArray(saved.categories) && saved.categories.length > 0
+        ? saved.categories
+        : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+  };
+  if (Number(simulatedDateOffset) > 0) {
+    const today = getTodayISO();
+    next.activeWeekMonday = getMondayOfISO(next.startDate > today ? next.startDate : today);
+  }
+  return next;
 };
 
 // Safe arithmetic expression evaluator for the built-in calculator (no eval)
@@ -1442,14 +1412,7 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        return {
-          ...getEmptyState(),
-          ...parsed,
-          categories:
-            Array.isArray(parsed.categories) && parsed.categories.length > 0
-              ? parsed.categories
-              : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
-        };
+        return hydrateState(parsed);
       }
     } catch (err) {
       console.error('Failed to load ZENTRA state:', err);
@@ -1460,12 +1423,6 @@ export default function App() {
   // Onboarding Wizard State (0 = Splash, 1..4 = Steps)
   const [wizardStep, setWizardStep] = useState(0);
   const [showPostSetupStandby, setShowPostSetupStandby] = useState(false);
-
-  // Next-Day Simulation Modal & Notification Engine
-  const [showSimulateModal, setShowSimulateModal] = useState(false);
-  const [simDaysJump, setSimDaysJump] = useState(1);
-  const [simDelaySec, setSimDelaySec] = useState(3);
-  const simTimerRef = useRef(null);
 
   // Global haptic vibration on all clickable elements in the app
   useEffect(() => {
@@ -1498,12 +1455,6 @@ export default function App() {
   const [yesterdayCheckInMode, setYesterdayCheckInMode] = useState(false);
   const [showRecapModal, setShowRecapModal] = useState(false);
   const [loanFilterId, setLoanFilterId] = useState('all');
-
-  // Auto-Update (OTA APK) State
-  const [updateInfo, setUpdateInfo] = useState(null); // { version, notes, apkUrl, isSimulated }
-  const [updateStatus, setUpdateStatus] = useState('idle'); // 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'up-to-date' | 'error'
-  const [updateProgress, setUpdateProgress] = useState(0);
-  const [updateError, setUpdateError] = useState('');
 
   // Container ref for draggable calculator
   const phoneFrameRef = useRef(null);
@@ -1669,7 +1620,7 @@ export default function App() {
 
   useEffect(() => {
     if (!data.onboardingCompleted) return;
-    const today = getTodayISO(data.simulatedDateOffset);
+    const today = getTodayISO();
     const activeMonday = data.activeWeekMonday || getMondayOfISO(data.startDate || today);
     const activeSunday = addDaysISO(activeMonday, 6);
 
@@ -1722,8 +1673,8 @@ export default function App() {
   // CORE FINANCIAL ENGINE (DAILY/WEEKLY CADENCE + MID-MONTH SMART BILLS)
   // --------------------------------------------------------------------------
   const financials = useMemo(() => {
-    const todayISO = getTodayISO(data.simulatedDateOffset);
-    const yesterdayISO = getYesterdayISO(data.simulatedDateOffset);
+    const todayISO = getTodayISO();
+    const yesterdayISO = getYesterdayISO();
     const startISO = data.startDate || todayISO;
     const isSetupMode = startISO > todayISO;
     const isDaily = data.cadence === 'daily';
@@ -2169,126 +2120,42 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       onboardingCompleted: true,
-      activeWeekMonday: getMondayOfISO(prev.startDate || getTodayISO(prev.simulatedDateOffset)),
+      activeWeekMonday: getMondayOfISO(prev.startDate || getTodayISO()),
     }));
     setWizardStep(0);
     setShowPostSetupStandby(true);
   };
 
   // --------------------------------------------------------------------------
-  // NEXT-DAY SIMULATION ENGINE & MORNING NOTIFICATION HANDLER
+  // MORNING NOTIFICATION HANDLER
   // --------------------------------------------------------------------------
   const openYesterdayCheckIn = useCallback(
     (targetYesterdayISO) => {
       setShowPostSetupStandby(false);
-      setShowSimulateModal(false);
       setActiveTab('home');
       setEditingExpenseId(null);
       setExpCategoryId(data.categories[0]?.id || 'transport');
       setExpTripMode('Going');
       setExpAmount('');
       setExpNote('');
-      setExpDate(targetYesterdayISO || getYesterdayISO(data.simulatedDateOffset));
+      setExpDate(targetYesterdayISO || getYesterdayISO());
       setExpWalletId(data.wallets[0]?.id || '');
       setExpError('');
       setYesterdayCheckInMode(true);
       setShowExpenseSheet(true);
     },
-    [data.categories, data.wallets, data.simulatedDateOffset]
+    [data.categories, data.wallets]
   );
 
-  const startNextDaySimulation = async (daysToJump = simDaysJump, delaySec = simDelaySec) => {
-    if (simTimerRef.current) clearTimeout(simTimerRef.current);
-    const nextOffset = (data.simulatedDateOffset || 0) + Math.max(1, Number(daysToJump) || 1);
-    const nextTodayISO = getTodayISO(nextOffset);
-    const nextYesterdayISO = getYesterdayISO(nextOffset);
-    const totalDelaySec = Math.max(1, Math.min(60, Number(delaySec) || 3));
-
-    setShowSettingsSheet(false);
-    setShowSimulateModal(false);
+  // Sends the app to the background. In a browser, opens the dashboard.
+  const closeAppUntilMorning = async () => {
     setShowPostSetupStandby(false);
-
-    // Advance and immediately persist simulated date so it survives app close/background
-    const nextState = {
-      ...data,
-      simulatedDateOffset: nextOffset,
-      activeWeekMonday: getMondayOfISO(nextTodayISO),
-    };
-    setData(nextState);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      await window.Capacitor?.Plugins?.App?.minimizeApp?.();
     } catch {
-      // Ignore storage quota errors
+      // The dashboard is already showing
     }
-
-    const timeLabel = formatTime12h(data.morningNotifTime || '08:00');
-    const title = `ZENTRA • ${timeLabel}`;
-    const body = `Good morning! How much did you spend yesterday (${formatWeekdayShortDate(
-      nextYesterdayISO
-    )})? Tap to log your expenses.`;
-
-    const capPlugins = typeof window !== 'undefined' ? window.Capacitor?.Plugins : null;
-
-    if (capPlugins?.LocalNotifications) {
-      try {
-        await capPlugins.LocalNotifications.requestPermissions();
-        await capPlugins.LocalNotifications.cancel({ notifications: [{ id: 9002 }] }).catch(
-          () => {}
-        );
-        await capPlugins.LocalNotifications.schedule({
-          notifications: [
-            {
-              id: 9002,
-              title,
-              body,
-              schedule: {
-                at: new Date(Date.now() + totalDelaySec * 1000),
-                allowWhileIdle: true,
-              },
-              extra: {
-                action: 'yesterday-checkin',
-                yesterdayISO: nextYesterdayISO,
-              },
-            },
-          ],
-        });
-      } catch {
-        // Continue to minimize app even if permission was denied
-      }
-
-      // Actually close / minimize the Android app so the real OS notification arrives in background
-      try {
-        if (capPlugins?.App?.minimizeApp) {
-          await capPlugins.App.minimizeApp();
-          return;
-        }
-        if (capPlugins?.App?.exitApp) {
-          await capPlugins.App.exitApp();
-          return;
-        }
-      } catch {
-        // Fall through to snackbar if minimize fails
-      }
-      triggerSnackbar(`Notification scheduled in ${totalDelaySec}s`);
-      return;
-    }
-
-    // Web preview fallback: schedule browser notification after delay
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
-    }
-    triggerSnackbar(`Simulation scheduled — notification in ${totalDelaySec}s`);
-    simTimerRef.current = setTimeout(() => {
-      fireMorningOSNotification(title, body, () => openYesterdayCheckIn(nextYesterdayISO));
-      triggerSnackbar(body);
-    }, totalDelaySec * 1000);
   };
-
-  useEffect(() => {
-    return () => {
-      if (simTimerRef.current) clearTimeout(simTimerRef.current);
-    };
-  }, []);
 
   // Native Android (Capacitor) daily notification scheduler & tap-to-open listener
   useEffect(() => {
@@ -2304,10 +2171,8 @@ export default function App() {
     let handle;
     try {
       Promise.resolve(
-        plugin.addListener('localNotificationActionPerformed', (event) => {
-          const targetISO =
-            event?.notification?.extra?.yesterdayISO || getYesterdayISO(data.simulatedDateOffset);
-          openYesterdayCheckIn(targetISO);
+        plugin.addListener('localNotificationActionPerformed', () => {
+          openYesterdayCheckIn(getYesterdayISO());
         })
       )
         .then((h) => {
@@ -2321,156 +2186,7 @@ export default function App() {
     return () => {
       if (handle?.remove) handle.remove();
     };
-  }, [openYesterdayCheckIn, data.simulatedDateOffset]);
-
-  // --------------------------------------------------------------------------
-  // ONLINE VERSION CHECK & APK SELF-UPDATER
-  // --------------------------------------------------------------------------
-  const checkForUpdates = useCallback(
-    async (silent = true) => {
-      const rawSource = DEFAULT_UPDATE_SOURCE;
-      const source =
-        !rawSource || rawSource === 'YOUR_USERNAME/zentra-app'
-          ? DEFAULT_UPDATE_SOURCE
-          : rawSource;
-      if (!source) {
-        if (!silent) {
-          triggerSnackbar('Set your GitHub repo or version.json URL in Settings first.');
-        }
-        return;
-      }
-
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        if (!silent) triggerSnackbar('Offline — connect to the internet to check updates.');
-        return;
-      }
-
-      setUpdateStatus('checking');
-      setUpdateError('');
-
-      try {
-        const isDirectUrl = /^https?:\/\//i.test(source);
-        const endpoint = isDirectUrl
-          ? source
-          : `https://api.github.com/repos/${source}/releases/latest`;
-
-        const res = await fetch(endpoint, {
-          headers: { Accept: 'application/json' },
-          cache: 'no-store',
-        });
-
-        if (!res.ok) {
-          throw new Error(`Update server returned ${res.status}`);
-        }
-
-        const payload = await res.json();
-        let remoteVersion = '';
-        let apkUrl = '';
-        let notes = '';
-
-        if (isDirectUrl) {
-          remoteVersion = payload.version || '';
-          apkUrl = payload.apkUrl || payload.url || '';
-          notes = payload.notes || 'Bug fixes and performance improvements.';
-        } else {
-          remoteVersion = (payload.tag_name || payload.name || '').replace(/^v/i, '');
-          const apkAsset = (payload.assets || []).find((a) =>
-            String(a.name || '').toLowerCase().endsWith('.apk')
-          );
-          apkUrl = apkAsset?.browser_download_url || payload.html_url || '';
-          notes = payload.body || 'New ZENTRA release is ready to install.';
-        }
-
-        if (remoteVersion && compareSemver(remoteVersion, APP_VERSION) > 0 && apkUrl) {
-          setUpdateInfo({
-            version: remoteVersion.replace(/^v/i, ''),
-            notes,
-            apkUrl,
-            isSimulated: false,
-          });
-          setUpdateStatus('available');
-          setUpdateProgress(0);
-        } else {
-          setUpdateStatus('up-to-date');
-          if (!silent) triggerSnackbar(`ZENTRA v${APP_VERSION} is already up to date!`);
-        }
-      } catch (err) {
-        setUpdateStatus('error');
-        setUpdateError(err?.message || 'Could not reach update server.');
-        if (!silent) triggerSnackbar('Update check failed — verify your repo URL.');
-      }
-    },
-    [data.updateSource, triggerSnackbar]
-  );
-
-  // Automatically check for a newer APK every time the app opens
-  useEffect(() => {
-    checkForUpdates(true);
-  }, [checkForUpdates]);
-
-  const handleDownloadAndInstallUpdate = async () => {
-    if (!updateInfo) return;
-    setUpdateStatus('downloading');
-    setUpdateProgress(12);
-    setUpdateError('');
-
-    // Simulated update flow for testing inside Preview
-    if (updateInfo.isSimulated) {
-      let pct = 15;
-      const timer = setInterval(() => {
-        pct = Math.min(100, pct + 22);
-        setUpdateProgress(pct);
-        if (pct >= 100) {
-          clearInterval(timer);
-          setUpdateStatus('ready');
-          triggerSnackbar(`ZENTRA v${updateInfo.version} APK downloaded & installer triggered!`);
-        }
-      }, 280);
-      return;
-    }
-
-    try {
-      const capPlugins = typeof window !== 'undefined' ? window.Capacitor?.Plugins : null;
-
-      // Native Android Capacitor path: download APK directly to cache & open Android Package Installer
-      if (capPlugins?.Filesystem && capPlugins?.FileOpener) {
-        setUpdateProgress(35);
-        const fileName = `ZENTRA-v${updateInfo.version}.apk`;
-        const downloaded = await capPlugins.Filesystem.downloadFile({
-          url: updateInfo.apkUrl,
-          path: fileName,
-          directory: 'CACHE',
-        });
-        setUpdateProgress(100);
-        setUpdateStatus('ready');
-        await capPlugins.FileOpener.open({
-          filePath: downloaded.path,
-          contentType: 'application/vnd.android.package-archive',
-        });
-        return;
-      }
-
-      // Universal Android / Web fallback: trigger native browser/DownloadManager APK download
-      setUpdateProgress(65);
-      const a = document.createElement('a');
-      a.href = updateInfo.apkUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.download = `ZENTRA-v${updateInfo.version}.apk`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-
-      setTimeout(() => {
-        setUpdateProgress(100);
-        setUpdateStatus('ready');
-        triggerSnackbar('APK download started — tap the downloaded file to install.');
-      }, 600);
-    } catch (err) {
-      setUpdateStatus('error');
-      setUpdateError(err?.message || 'Download failed. Try opening the link directly.');
-    }
-  };
+  }, [openYesterdayCheckIn]);
 
   // --------------------------------------------------------------------------
   // EXPENSE CRUD
@@ -2633,7 +2349,7 @@ export default function App() {
     const copy = {
       ...item,
       id: `exp-${Date.now()}`,
-      date: getTodayISO(data.simulatedDateOffset),
+      date: getTodayISO(),
     };
     setData((prev) => ({
       ...prev,
@@ -2902,7 +2618,7 @@ export default function App() {
   // START DATE & BACKUP HANDLERS
   // --------------------------------------------------------------------------
   const handleSaveStartDate = (iso) => {
-    const cleanISO = iso || getTodayISO(data.simulatedDateOffset);
+    const cleanISO = iso || getTodayISO();
     setData((prev) => ({
       ...prev,
       startDate: cleanISO,
@@ -2913,7 +2629,7 @@ export default function App() {
   };
 
   const handleExportJSON = async () => {
-    const fileName = `zentra-backup-${getTodayISO(data.simulatedDateOffset)}.json`;
+    const fileName = `zentra-backup-${getTodayISO()}.json`;
     const jsonStr = JSON.stringify(data, null, 2);
 
     try {
@@ -2986,14 +2702,7 @@ export default function App() {
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           throw new Error('Invalid JSON');
         }
-        const nextData = {
-          ...getEmptyState(),
-          ...parsed,
-          categories:
-            Array.isArray(parsed.categories) && parsed.categories.length > 0
-              ? parsed.categories
-              : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
-        };
+        const nextData = hydrateState(parsed);
         setData(nextData);
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
@@ -3161,7 +2870,7 @@ export default function App() {
             <div className="w-full space-y-2.5 pb-4">
               <button
                 type="button"
-                onClick={() => startNextDaySimulation(1, simDelaySec)}
+                onClick={closeAppUntilMorning}
                 className="w-full py-4 rounded-2xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-sm flex items-center justify-center gap-2 shadow-[0_12px_28px_rgba(255,90,20,0.4)] cursor-pointer"
               >
                 <Power className="w-4 h-4 stroke-[2.8]" />
@@ -5719,7 +5428,7 @@ export default function App() {
         </BottomSheet>
 
         {/* ====================================================================
-            MODAL: SETTINGS (WITH NEXT-DAY SIMULATION ENGINE)
+            MODAL: SETTINGS
            ==================================================================== */}
         <BottomSheet
           open={showSettingsSheet}
@@ -5756,19 +5465,21 @@ export default function App() {
               </button>
             ))}
 
-            <button
-              type="button"
-              onClick={() => setShowSimulateModal(true)}
-              className="w-full h-12 px-4 rounded-xl bg-[#FF7A00]/15 border border-[#FFD028]/35 hover:bg-[#FF7A00]/25 flex items-center justify-between text-sm font-bold text-white zentra-tap cursor-pointer"
-            >
+            <label className="w-full h-12 px-4 rounded-xl bg-white/[0.04] flex items-center justify-between text-sm font-bold text-white">
               <span className="flex items-center gap-3">
-                <Play className="w-4 h-4 text-[#FFD028]" />
-                Simulate
+                <Clock className="w-4 h-4 text-[#FFD028]" />
+                Morning reminder
               </span>
-              <span className="text-xs font-bold text-[#FFD028]">
-                {formatShortDate(financials.todayISO)}
-              </span>
-            </button>
+              <input
+                type="time"
+                value={data.morningNotifTime || '08:00'}
+                onChange={(e) => {
+                  const morningNotifTime = e.target.value || '08:00';
+                  setData((prev) => ({ ...prev, morningNotifTime }));
+                }}
+                className="bg-transparent text-xs font-black text-[#FFD028] outline-none [color-scheme:dark]"
+              />
+            </label>
 
             <button
               type="button"
@@ -5848,30 +5559,9 @@ export default function App() {
             </button>
 
             {/* APP VERSION */}
-            <div className="rounded-2xl bg-white/[0.045] border border-white/12 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 text-[#38BDF8]" />
-                  <span className="text-xs font-black uppercase tracking-wider text-white">
-                    App Version
-                  </span>
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-black text-[#FFD028] tabular-nums">
-                  v{APP_VERSION}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => checkForUpdates(false)}
-                disabled={updateStatus === 'checking'}
-                className="w-full py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs font-black text-white flex items-center justify-center gap-1.5 zentra-tap cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
-                />
-                {updateStatus === 'checking' ? 'Checking…' : 'Check for updates'}
-              </button>
-            </div>
+            <p className="pt-1 text-center text-[11px] font-bold text-white/50 tabular-nums">
+              ZENTRA v{APP_VERSION}
+            </p>
           </div>
         </BottomSheet>
 
@@ -5946,229 +5636,6 @@ export default function App() {
             )}
           </div>
         </BottomSheet>
-
-        {/* ====================================================================
-            SIMULATE NEXT DAYS POPUP MODAL
-           ==================================================================== */}
-        {showSimulateModal && (
-          <div
-            className="absolute inset-0 z-[72] bg-black/80 backdrop-blur-md flex items-center justify-center p-5 animate-fade"
-            onClick={() => setShowSimulateModal(false)}
-            role="dialog"
-            aria-modal="true"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[360px] bg-[#170A0A] border border-[#FFD028]/40 rounded-[28px] p-5 space-y-4 shadow-[0_20px_60px_rgba(0,0,0,0.75)]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="h-10 w-10 rounded-xl bg-[#FF7A00]/20 border border-[#FFD028]/35 flex items-center justify-center text-[#FFD028]">
-                    <Play className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-black text-white">Simulate Next Days</h3>
-                    <p className="text-[11px] font-bold text-[#FFD028]">
-                      Today: {formatShortDate(financials.todayISO)}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSimulateModal(false)}
-                  className="h-9 w-9 rounded-full bg-white/[0.06] flex items-center justify-center text-white/70 zentra-tap cursor-pointer"
-                  aria-label="Close simulation modal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p className="text-xs text-white/65 leading-relaxed">
-                Closes ZENTRA and sends a real Android morning notification after the delay. Tap
-                the notification to jump into yesterday&apos;s expense check-in.
-              </p>
-
-              <div className="space-y-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-white/45">
-                  Advance Date By
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[1, 2, 3, 7].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setSimDaysJump(d)}
-                      className={`py-2.5 rounded-xl text-xs font-black zentra-tap cursor-pointer ${
-                        simDaysJump === d
-                          ? 'zentra-grad text-[#1A0804]'
-                          : 'bg-black/45 border border-white/10 text-white/75'
-                      }`}
-                    >
-                      +{d}d
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="bg-black/45 border border-white/10 rounded-xl px-3 py-2.5 flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-white/60">Delay</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min="1"
-                      max="60"
-                      value={simDelaySec}
-                      onChange={(e) =>
-                        setSimDelaySec(Math.max(1, Math.min(60, Number(e.target.value) || 3)))
-                      }
-                      className="w-10 bg-transparent text-right text-xs font-black text-[#FFD028] outline-none tabular-nums"
-                    />
-                    <span className="text-[11px] text-white/50">sec</span>
-                  </div>
-                </div>
-                <div className="bg-black/45 border border-white/10 rounded-xl px-3 py-2.5 flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-white/60">Alert</span>
-                  <input
-                    type="time"
-                    value={data.morningNotifTime || '08:00'}
-                    onChange={(e) =>
-                      setData((prev) => ({
-                        ...prev,
-                        morningNotifTime: e.target.value || '08:00',
-                      }))
-                    }
-                    className="bg-transparent text-xs font-black text-[#FFD028] outline-none [color-scheme:dark]"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => startNextDaySimulation(simDaysJump, simDelaySec)}
-                className="w-full py-3.5 rounded-xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Power className="w-4 h-4 stroke-[2.5]" />
-                Start Simulation (Close App)
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* ====================================================================
-            OTA APK UPDATE AVAILABLE MODAL (CHECKS ON APP OPEN)
-           ==================================================================== */}
-        {updateInfo && (
-          <div
-            className="absolute inset-0 z-[75] bg-black/80 backdrop-blur-md flex items-center justify-center p-5 animate-fade"
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className="w-full max-w-[360px] bg-[#170A0A] border border-[#FFD028]/40 rounded-[28px] p-5 space-y-4 shadow-[0_20px_60px_rgba(0,0,0,0.75)]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="h-12 w-12 rounded-2xl bg-[#240D09] border border-[#FFD028]/40 flex items-center justify-center shrink-0">
-                    <TigerMascot3D size={42} health="healthy" showCoin />
-                  </div>
-                  <div>
-                    <span className="inline-block px-2 py-0.5 rounded-full bg-[#FFD028]/15 text-[#FFD028] text-[10px] font-black uppercase tracking-wider">
-                      Update Available
-                    </span>
-                    <h3 className="text-base font-black text-white mt-0.5">
-                      ZENTRA v{updateInfo.version}
-                    </h3>
-                  </div>
-                </div>
-                {updateStatus !== 'downloading' && (
-                  <button
-                    type="button"
-                    onClick={() => setUpdateInfo(null)}
-                    className="h-9 w-9 rounded-full bg-white/[0.06] flex items-center justify-center text-white/65 zentra-tap cursor-pointer"
-                    aria-label="Dismiss update"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-black/45 border border-white/[0.08] text-xs font-bold tabular-nums">
-                <span className="text-white/55">Current: v{APP_VERSION}</span>
-                <span className="text-[#FFD028]">Latest: v{updateInfo.version}</span>
-              </div>
-
-              <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-3 max-h-28 overflow-y-auto no-scrollbar">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-white/45 mb-1">
-                  What&apos;s New
-                </p>
-                <p className="text-xs text-white/80 whitespace-pre-line leading-relaxed">
-                  {updateInfo.notes}
-                </p>
-              </div>
-
-              {(updateStatus === 'downloading' || updateStatus === 'ready') && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-bold">
-                    <span className="text-[#FFD028]">
-                      {updateStatus === 'ready'
-                        ? 'Download complete — launching installer…'
-                        : 'Downloading latest APK…'}
-                    </span>
-                    <span className="text-white tabular-nums">{updateProgress}%</span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-black/60 overflow-hidden">
-                    <div
-                      className="h-full zentra-grad rounded-full transition-all duration-200"
-                      style={{ width: `${updateProgress}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {updateError && (
-                <p className="text-xs font-bold text-[#FF6B5B]">{updateError}</p>
-              )}
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleDownloadAndInstallUpdate}
-                  disabled={updateStatus === 'downloading'}
-                  className="w-full py-3.5 rounded-xl zentra-grad zentra-tap zentra-sheen text-[#1A0804] font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  <Download className="w-4 h-4 stroke-[2.8]" />
-                  {updateStatus === 'downloading'
-                    ? 'Downloading APK…'
-                    : updateStatus === 'ready'
-                    ? 'Install Update Again'
-                    : 'Download & Update Now'}
-                </button>
-
-                {updateStatus !== 'downloading' && (
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setUpdateInfo(null)}
-                      className="flex-1 py-2.5 rounded-xl bg-white/[0.06] text-xs font-bold text-white/70 hover:text-white zentra-tap cursor-pointer"
-                    >
-                      Later
-                    </button>
-                    {!updateInfo.isSimulated && (
-                      <a
-                        href={updateInfo.apkUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3.5 py-2.5 rounded-xl bg-white/[0.06] text-xs font-bold text-[#FFD028] flex items-center gap-1 zentra-tap"
-                      >
-                        Direct Link
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );
