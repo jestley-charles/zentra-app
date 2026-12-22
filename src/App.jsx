@@ -59,6 +59,8 @@ import {
   RefreshCw,
   ExternalLink,
 } from 'lucide-react';
+import SupporterCard from './SupporterCard';
+import { useSupporter } from './useSupporter';
 
 // ============================================================================
 // CONSTANTS, ICON REGISTRY & DATE HELPERS (ZERO SAMPLE DATA)
@@ -1434,6 +1436,9 @@ const DailyRecapModal = ({
 // MAIN ZENTRA PRODUCTION APP (v6)
 // ============================================================================
 export default function App() {
+  // Runs from app start so Google Play can confirm payments that finished while ZENTRA was closed
+  const supporter = useSupporter();
+
   // --------------------------------------------------------------------------
   // PERSISTED STATE (ZERO SAMPLE DATA)
   // --------------------------------------------------------------------------
@@ -5846,6 +5851,8 @@ export default function App() {
               </span>
               <ChevronRight className="w-4 h-4 text-white/50" />
             </button>
+
+            <SupporterCard supporter={supporter} onMessage={triggerSnackbar} />
 
             {/* APP VERSION */}
             <div className="rounded-2xl bg-white/[0.045] border border-white/12 p-4 space-y-3">
